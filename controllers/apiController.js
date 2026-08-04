@@ -281,22 +281,66 @@ let apiIntro = (req, res) => {
 };
 
 //connecting to db
-let dbConfig = {
-  host: process.env.DB_HOST,
-  user: process.env.DB_USER,
-  password: process.env.DB_USER_PASS,
-  database: process.env.DB_NAME,
-  port: process.env.DB_PORT,
-};
+// Dual-driver: legacy MySQL or the notebot v2 Postgres (schema `analytics`), selected by DB_DRIVER.
+// The Postgres branch is a mysql2-compatible shim so the 90+ existing db.query(sql[, params], cb)
+// call sites below stay unchanged — it just translates the SQL and passes rows straight through.
+const DB_DRIVER = (process.env.DB_DRIVER || "mysql").toLowerCase();
+let db;
 
-let db = mySql.createConnection(dbConfig);
+if (DB_DRIVER === "postgres" || DB_DRIVER === "pg" || DB_DRIVER === "postgresql") {
+  const { Pool } = require("pg");
+  const pgPool = new Pool({
+    connectionString: process.env.DATABASE_URL,
+    ssl: { rejectUnauthorized: false },
+  });
+  // keep the analytics schema on the search_path for every pooled connection
+  pgPool.on("connect", client => {
+    client.query("SET search_path TO analytics, public");
+  });
+  // Translate MySQL -> Postgres: strip backtick identifiers, "str" -> 'str', ? -> $N.
+  // (Identifiers here are backtick-quoted, so any remaining "..." is a string literal.)
+  const toPg = sql => {
+    let s = String(sql).replace(/`/g, "");
+    s = s.replace(/"([^"]*)"/g, (_, v) => "'" + v.replace(/'/g, "''") + "'");
+    let i = 0;
+    s = s.replace(/\?/g, () => "$" + ++i);
+    return s;
+  };
+  db = {
+    query(sql, params, cb) {
+      if (typeof params === "function") {
+        cb = params;
+        params = [];
+      }
+      pgPool
+        .query(toPg(sql), params || [])
+        .then(r => cb && cb(null, r.rows))
+        .catch(err => cb && cb(err));
+    },
+    connect(cb) {
+      pgPool
+        .query("SELECT 1")
+        .then(() => cb && cb(null))
+        .catch(err => cb && cb(err));
+    },
+  };
+} else {
+  let dbConfig = {
+    host: process.env.DB_HOST,
+    user: process.env.DB_USER,
+    password: process.env.DB_USER_PASS,
+    database: process.env.DB_NAME,
+    port: process.env.DB_PORT,
+  };
+  db = mySql.createConnection(dbConfig);
+}
 
 db.connect(err => {
   if (err) {
     return console.error("🔴 Error occurred while connecting to DB", err);
   }
   apiStatus.DB_Connection_Status = true;
-  console.log("🟢 Connected to DB");
+  console.log(`🟢 Connected to DB (driver=${DB_DRIVER})`);
 });
 
 //all
