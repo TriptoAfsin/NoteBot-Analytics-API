@@ -271,7 +271,7 @@ let apiStatus = {
     "/games/notedino",
   ],
   DB_Connection_Status: false,
-  mode: "develop",
+  mode: process.env.ENVIRONMENT === "production" ? "production" : "develop",
 };
 
 //API Intro Page
